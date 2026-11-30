@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "easy-claude-sdk"
+dynamic = ["version"]
+description = "Run Claude Agent SDK sessions in Docker containers, with sessions stored in Postgres"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["claude-agent-sdk>=0.2.189", "asyncpg>=0.29"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.setuptools.dynamic]
+version = {attr = "easy_claude_sdk._version.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+easy_claude_sdk = ["image/Dockerfile"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

@@ -11,15 +11,14 @@ and the orchestration state (tables easy_claude_sessions / easy_claude_runs).
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import logging
 import uuid
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
 import asyncpg
+from pydantic import BaseModel, field_validator
 from claude_agent_sdk import (
     SDKSessionInfo,
     SessionMessage,
@@ -80,8 +79,15 @@ class SessionBusy(EasyClaudeError):
     pass
 
 
-@dataclass
-class Run:
+def _json_text(v):
+    """JSONB columns arrive as text (asyncpg's default codec), also inside json_build_object."""
+    return json.loads(v) if isinstance(v, str) else v
+
+
+class Run(BaseModel):
+    """One container run of a session. Parsed from database rows; ``model_dump(mode="json")``
+    gives a JSON-ready dict."""
+
     session_id: uuid.UUID
     run: int
     container: str
@@ -94,9 +100,13 @@ class Run:
     started_at: datetime
     finished_at: datetime | None
 
+    _parse_result = field_validator("result", mode="before")(_json_text)
 
-@dataclass
-class Session:
+
+class Session(BaseModel):
+    """A session and its latest run. ``spec`` is the stored AgentSpec (a dataclass, validated as
+    one). ``model_dump(mode="json")`` gives a JSON-ready dict; subclass it to shape API output."""
+
     session_id: uuid.UUID
     status: str  # pending | running | stopping | completed | failed | stopped
     spec: AgentSpec
@@ -107,6 +117,8 @@ class Session:
     updated_at: datetime
     last_run: Run | None
 
+    _parse_json = field_validator("spec", "metadata", mode="before")(_json_text)
+
     @property
     def result_text(self) -> str | None:
         r = self.last_run.result if self.last_run else None
@@ -115,9 +127,6 @@ class Session:
     @property
     def error(self) -> str | None:
         return self.last_run.error if self.last_run else None
-
-    def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
 
 
 OnFinish = Callable[[Session], Awaitable[None] | None]
@@ -382,22 +391,8 @@ class EasyClaude:
 
 
 def _run(r) -> Run:
-    r = dict(r)
-    if isinstance(r.get("result"), str):
-        r["result"] = json.loads(r["result"])
-    for k in ("started_at", "finished_at"):
-        if isinstance(r.get(k), str):
-            r[k] = datetime.fromisoformat(r[k])
-    if isinstance(r.get("session_id"), str):
-        r["session_id"] = uuid.UUID(r["session_id"])
-    return Run(**{f.name: r.get(f.name) for f in dataclasses.fields(Run)})
+    return Run.model_validate(dict(r))
 
 
 def _session(row, run) -> Session:
-    return Session(
-        session_id=row["session_id"], status=row["status"],
-        spec=AgentSpec.from_dict(json.loads(row["spec"])), metadata=json.loads(row["metadata"]),
-        runs=row["runs"], total_cost_usd=row["total_cost_usd"],
-        created_at=row["created_at"], updated_at=row["updated_at"],
-        last_run=_run(run) if run else None,
-    )
+    return Session.model_validate({**dict(row), "last_run": _run(run) if run else None})
